@@ -1,3 +1,4 @@
+import {fetchArtwork} from "./artwork.js";
 import {formatTime, progress} from "./player.js";
 import {groupSubtitles, preferredSubtitle, subtitleLanguage, subtitleLanguageOptions} from "./subtitles.js";
 import {downloadable} from "./detection.js";
@@ -28,6 +29,7 @@ function availability() {
   $("source").disabled = busy || !page?.sources.length;
   $("subtitle").disabled = busy || state?.selectedProtocol === "dlna" && !state.dlnaExternalSubtitles;
   $("subtitle-detection-hint").hidden = !page?.sources.length;
+  $("subtitle-hint").closest("details").hidden = !page?.sources.length && !state?.casting;
   $("subtitle-language").disabled = busy || state?.selectedProtocol === "dlna" && !state.dlnaExternalSubtitles;
   $("pairing-card").hidden = state?.selectedProtocol === "dlna" || deviceDirty || !state?.selected;
   $("pair").hidden = state?.selectedProtocol === "dlna";
@@ -166,8 +168,12 @@ function paintTimeline(position, duration) {
 function renderPlayer() {
   const active = !!state?.casting;
   document.body.dataset.casting = String(active);
+  document.body.dataset.empty = String(!page?.sources.length);
+  document.body.dataset.paused = String(!!state?.paused);
+  $("poster").classList.toggle("unrelated", active && page?.title !== state.title);
   $("controls").hidden = !active;
   $("stop").hidden = !active;
+  $("next-cast").hidden = !active;
   const stream = state?.stream;
   const rate = value => `${(value / 1000000).toFixed(2)} Mb/s`;
   const resolution = stream?.height ? `${stream.width} × ${stream.height}` : "Resolution unavailable";
@@ -176,16 +182,21 @@ function renderPlayer() {
   else if (stream?.declaredBitrate) stats.push(`Declared ${rate(stream.declaredBitrate)}`);
   if (stream?.transferBitrate != null) stats.push(`Transfer ${rate(stream.transferBitrate)}`);
   if (stream?.sampleAge > 15) stats.push("Last delivered");
-  $("stream-stats").textContent = stream ? stats.join(" · ") : "Waiting for stream measurements…";
+  $("metrics").textContent = active && stream ? stats.join(" · ") : "";
+  const currentLanguage = state?.subtitleTracks?.find(t => t.default)?.language;
+  $("stream-stats").textContent = [stream?.height ? stream.height + "p" : "",
+    stream?.segmentBitrate != null ? (stream.segmentBitrate / 1e6).toFixed(1) + " Mb/s" : "",
+    currentLanguage && currentLanguage !== "und" ? "CC " + currentLanguage.toUpperCase() : ""].filter(Boolean).join("  ·  ");
   $("stream-stats").title = "Resolution of the latest video variant sent. Video bitrate is estimated from complete segments, including audio when muxed. Transfer rate is measured over 10 seconds and varies with buffering. It can drop to zero. The TV may still be playing a different buffered variant.";
   $("title").textContent = (active ? state.title : page?.sources.length ? page.title : null) || "No video detected";
-  $("player-label").textContent = active ? (state.paused ? "PAUSED" : "PLAYING") : page?.sources.length ? "READY TO CAST" : "CURRENT TAB";
+  $("title").title = $("title").textContent;
+  $("player-label").textContent = active ? (state.paused ? "Paused" : state.confirmed ? "Now playing" : "Connecting") : page?.sources.length ? "Ready to cast" : "Current tab";
   $("empty").hidden = active || !!page?.sources.length;
-  $("cast").hidden = !page?.sources.length || active && page.title === state.title && !sourceChanged;
+  $("cast").hidden = !page?.sources.length || (!!state && !state.selected) || active && page.title === state.title && !sourceChanged;
   $("cast-hint").hidden = $("cast").hidden;
   $("cast").closest(".cast-area").hidden = $("cast").hidden;
   $("cast").querySelector("span").textContent = busy ? "Please wait…" : active ? "Cast this source" : `Cast to ${state?.selectedName || "the device"}`;
-  $("cast-hint").textContent = !state ? "Open the companion on your Mac to cast." : !state.selected ? "Choose a destination in Settings first." : !page?.sources.length ? "" : active && sourceChanged ? "The new source will replace the current cast." : "";
+  $("cast-hint").textContent = !state ? "Open the companion on your Mac to cast." : !state.selected ? "Choose a destination above." : !page?.sources.length ? "" : active && sourceChanged ? "The new source will replace the current cast." : "";
   $("player-label").dataset.active = String(active);
   $("pause-glyph").toggleAttribute('hidden', !!state?.paused);
   $("play-glyph").toggleAttribute('hidden', !state?.paused);
@@ -213,10 +224,10 @@ async function action(task) {
 }
 function renderState(value) {
   state = value;
-  $("connection-label").textContent = value.casting ? "Connected to device" : "Companion ready";
+  $("connection-label").textContent = value.casting ? (value.confirmed ? "Connected" : "Connecting…") : value.selected ? "Ready" : "No device selected";
   $("connection-label").title = value.message || "";
-  $("connection").className = value.casting ? "active" : "ready";
-  const protocol = value.selectedProtocol === "dlna" ? "DLNA" : "AirPlay";
+  $("connection").className = value.casting ? "active" : value.selected ? "ready" : "";
+  const protocol = value.selectedProtocol === "vlc" ? "Local" : value.selectedProtocol === "dlna" ? "DLNA" : "AirPlay";
   $("destination-protocol-icon").setAttribute("href", protocol === "DLNA" ? "#dlna-icon" : "#airplay");
   $("room").textContent = value.selectedName ? `${value.selectedName} · ${protocol}` : "Choose a device";
   $("destination").setAttribute("aria-label", `Destination : ${value.selectedName || "none"}. Open settings`);
@@ -286,6 +297,15 @@ function renderPage(value) {
   const previousTrack = /^\d+$/.test(previousSubtitle) ? page?.subtitles[Number(previousSubtitle)] : null;
   const previousLanguage = $("subtitle-language").value;
   page = value;
+  const poster = $("poster");
+  poster.hidden = true;
+  if (page.sources.length && page.artwork?.length) {
+    fetchArtwork(page.artwork).then(image => {
+      if (page !== value || !image) return;
+      poster.src = "data:image/jpeg;base64," + image;
+      poster.hidden = false;
+    }).catch(() => {});
+  }
   $("source").replaceChildren(...(value.sources.length ? value.sources.map(s => new Option(s.label, s.url)) : [new Option("No stream detected", "")]));
   renderProbeLabels();
   $("source").disabled = !value.sources.length;
@@ -331,28 +351,22 @@ $("subtitle-language").addEventListener("change", () => { subtitleEdited = true;
 function showTab(name) {
   document.scrollingElement.scrollTop = 0;
   for (const tab of ["player", "settings"]) {
-    const selected = tab === name;
-    $("tab-" + tab).setAttribute("aria-selected", String(selected));
-    $("tab-" + tab).tabIndex = selected ? 0 : -1;
-    $("panel-" + tab).hidden = !selected;
+    $("tab-" + tab).hidden = tab === name;
+    $("panel-" + tab).hidden = tab !== name;
   }
+  $("refresh").hidden = name === "settings";
+  $("tab-" + (name === "settings" ? "player" : "settings")).focus({preventScroll:true});
 }
-for (const name of ["player", "settings"]) {
-  $("tab-" + name).addEventListener("click", () => showTab(name));
-  $("tab-" + name).addEventListener("keydown", event => {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    const tabs = ["player", "settings"];
-    const next = event.key === "Home" ? "player" : event.key === "End" ? "settings" : tabs[(tabs.indexOf(name) + 1) % tabs.length];
-    showTab(next); $("tab-" + next).focus();
-  });
-}
+for (const name of ["player","settings"]) $("tab-" + name).addEventListener("click", () => showTab(name));
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !$("panel-settings").hidden) { event.preventDefault(); showTab("player"); }
+});
 $("destination-picker").addEventListener("toggle", () => {
   $("destination").setAttribute("aria-expanded", String($("destination-picker").open));
 });
 $("destination").addEventListener("click", () => {
   const wasOnPlayback = !$("panel-player").hidden;
-  showTab("player");
+  if (!wasOnPlayback) showTab("player");
   const picker = $("destination-picker");
   picker.open = !wasOnPlayback || !picker.open;
   if (picker.open) ($("device-rows").querySelector("input:checked, input:not(:disabled)") || $("scan")).focus();
@@ -401,19 +415,20 @@ async function readSourceProbes(sources) {
 function renderSourceHint() {
   const details = page?.sources.find(s => s.url === $("source").value)?.details || "";
   $("source-hint").textContent = details;
-  $("source-hint").closest("details").hidden = !details;
+  $("source-hint").hidden = !details;
 }
 $("dlna-subtitle-mode").addEventListener("change", () => { sourceChanged = true; renderPlayer(); });
 $("source").addEventListener("change", () => { sourceChanged = true; renderSourceHint(); renderPlayer(); });
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
+  $("refresh").setAttribute("aria-busy","true");
   try {
     const results = await Promise.allSettled([send({action: "inspect", tabId}), send({action: "status"})]);
     if (results[0].status === "fulfilled") renderPage(results[0].value);
     if (results[1].status === "fulfilled") renderState(results[1].value);
     else { state = null; $("connection-label").textContent = "Companion disconnected"; $("connection").className = ""; error(results[1].reason.message); renderPlayer(); }
-  } finally { refreshing = false; }
+  } finally { refreshing = false; $("refresh").removeAttribute("aria-busy"); }
 }
 async function seek(position) {
   if (!state?.casting || !Number.isFinite(position) || !(state.duration > 0)) return;

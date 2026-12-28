@@ -26,7 +26,9 @@ export function parseManifest(body, url) {
     if (childUrl) children.push({url: childUrl, role: r.TYPE === 'AUDIO' ? 'audio' : r.TYPE === 'SUBTITLES' ? 'subtitle' : 'rendition', languages: [r.LANGUAGE || r.NAME].filter(Boolean)});
   }
   const variants = children.filter(c => c.role === 'video' || c.role === 'variant');
-  return {info: variants.length ? {role: 'master', height: Math.max(...variants.map(c => c.height)), audio: variants.some(c => c.audio === true || c.externalAudio) ? true : variants.every(c => c.audio === false) ? false : null, languages: [...new Set(variants.flatMap(c => c.languages))], codecs: [...new Set(variants.flatMap(c => c.codecs))], qualities: [...new Set(variants.map(c => c.height).filter(Boolean))].sort((a,b) => a-b)} : {role: 'playlist', audio: null}, children};
+  const duration = lines.includes('#EXT-X-ENDLIST') ? lines.reduce((sum, line) =>
+    line.startsWith('#EXTINF:') ? sum + parseFloat(line.slice(8)) : sum, 0) : 0;
+  return {info: variants.length ? {role: 'master', height: Math.max(...variants.map(c => c.height)), audio: variants.some(c => c.audio === true || c.externalAudio) ? true : variants.every(c => c.audio === false) ? false : null, languages: [...new Set(variants.flatMap(c => c.languages))], codecs: [...new Set(variants.flatMap(c => c.codecs))], qualities: [...new Set(variants.map(c => c.height).filter(Boolean))].sort((a,b) => a-b)} : {role: 'playlist', audio: null, ...(duration > 0 && Number.isFinite(duration) ? {duration} : {})}, children};
 }
 export function describeStream(candidate, playerHeight) {
   const i = candidate.info || {};

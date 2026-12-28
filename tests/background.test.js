@@ -194,3 +194,170 @@ test("opening the popup probes all new sources and reuses results for unchanged 
   await settle();
   assert.deepEqual(calls().slice(start), [first.url, second.url, third.url, first.url]);
 });
+
+test("video button validates the clicked document and player before sending to the receiver", async t => {
+  const frame = {id:extensionId, url:"https://player.example/", tab:{id:502,active:true,windowId:7}, frameId:3, documentId:"current"};
+  const player = {index:1,src:"https://video.example/chosen.mp4",position:73,tracks:[],sources:[],area:100};
+  const page = {title:"Clicked",videos:[{...player,index:0,playing:true,area:10000,position:1},player]};
+  const previous = {...chrome.scripting};
+  const savedNative = chrome.runtime.sendNativeMessage;
+  const calls = [];
+  let position = 77, selected = "TV";
+  chrome.storage.local = {get:async () => ({defaultSubtitleLanguage:"off"})};
+  chrome.scripting.executeScript = async ({target,args}) => {
+    if (target.allFrames) return [{frameId:3,documentId:"current",result:page}];
+    assert.deepEqual(target.documentIds, ["current"]);
+    assert.deepEqual(args,[1,player.src]);
+    return [{result:position}];
+  };
+  chrome.runtime.sendNativeMessage = (_, value, cb) => {
+    if (value.action === "cast") calls.push(value.media);
+    cb({ok:true,result:{selected,casting:false}});
+  };
+  const oldPopup = chrome.action.openPopup;
+  let opened = 0;
+  chrome.action.openPopup = async () => { opened++; };
+  t.after(() => {
+    Object.assign(chrome.scripting,previous);
+    chrome.runtime.sendNativeMessage = savedNative;
+    chrome.action.openPopup = oldPopup;
+    delete chrome.storage.local;
+  });
+  const click = extra => new Promise(resolve => {
+    assert.equal(onMessage.listeners[0]({action:"quick-cast",index:1,src:player.src,...extra}, frame, resolve),true);
+  });
+  assert.equal((await click()).started,true);
+  assert.equal(calls[0].url,player.src);
+  assert.equal(calls[0].position,77);
+  assert.equal(opened,0);
+  position = null;
+  assert.equal((await click()).ok,false);
+  position = 80;
+  player.protected = true;
+  assert.equal((await click()).ok,false);
+  player.protected = false;
+  assert.equal((await click({src:"blob:stale"})).ok,false);
+  assert.equal(calls.length,1);
+
+  player.src = "blob:https://player.example/movie";
+  const observe = (url,frameId=3,documentId="current") => beforeRequest.listeners[0]({
+    tabId:502,frameId,documentId,url,type:"xmlhttprequest"
+  });
+  const url = "https://cdn.example/one.mp4";
+  observe("https://cdn.example/old.mp4",3,"previous");
+  observe("https://cdn.example/foreign.mp4",4,"foreign");
+  assert.equal((await click()).ok,false);
+  observe(url,4,"foreign");
+  observe(url);
+  assert.equal((await click()).started,true);
+  assert.equal(calls.at(-1).url,url);
+  const second = "https://cdn.example/two.mp4";
+  observe(second);
+  const menu = await click();
+  assert.deepEqual(new Set(menu.choices.map(c => c.url)),new Set([url,second]));
+  assert.equal((await click({choice:"https://cdn.example/foreign.mp4"})).ok,false);
+  assert.equal(calls.length,2);
+  assert.equal((await click({choice:second})).started,true);
+  assert.equal(calls.at(-1).url,second);
+  selected = null;
+  assert.equal((await click()).popup,true);
+  assert.equal(opened,1);
+  assert.equal(calls.length,3);
+});
+
+test("two same-duration masters on the same CDN need distinct playback evidence", async t => {
+  const frame = {id:extensionId, url:"https://player.example/", tab:{id:503,active:true}, frameId:1, documentId:"movie"};
+  const video = {index:0,src:"blob:https://player.example/movie",duration:20,tracks:[],sources:[],playing:true};
+  const cdn = "https://cdn.example/";
+  const old = {execute:chrome.scripting.executeScript, native:chrome.runtime.sendNativeMessage, fetch:globalThis.fetch};
+  const casts = [];
+  t.after(() => {
+    chrome.scripting.executeScript = old.execute;
+    chrome.runtime.sendNativeMessage = old.native;
+    globalThis.fetch = old.fetch;
+    delete globalThis.flixerResources;
+    delete chrome.storage.local;
+  });
+  chrome.storage.local = {get:async () => ({})};
+  chrome.scripting.executeScript = async ({target,func,args}) => {
+    if (target.allFrames) return [{frameId:1,documentId:"movie",result:{title:"Movie",videos:[video]}}];
+    assert.deepEqual(target.documentIds,["movie"]);
+    return [{result:func.name === "inspectPlayback" ? await func(...args) : 5}];
+  };
+  chrome.runtime.sendNativeMessage = (_, value, cb) => {
+    if (value.action === "cast") casts.push(value.media.url);
+    cb({ok:true,result:{selected:"TV",casting:false}});
+  };
+  const playlist = "#EXTM3U\n#EXTINF:10,\npart1.ts\n#EXTINF:10,\npart2.ts\n#EXT-X-ENDLIST";
+  const master = '#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080,CODECS="avc1.4d001f,mp4a.40.2"\nplaylist.m3u8';
+  globalThis.fetch = async (url,options) => options.credentials === "same-origin"
+    ? new Response(url.endsWith("master.m3u8") ? master : playlist) : new Response("",{status:403});
+  for (const path of ["a/master","a/playlist","b/master","b/playlist"]) {
+    beforeRequest.listeners[0]({tabId:503,frameId:1,documentId:"movie",url:cdn+path+".m3u8",type:"xmlhttprequest"});
+  }
+  const click = () => new Promise(resolve => onMessage.listeners[0]({action:"quick-cast",index:0,src:video.src},frame,resolve));
+  const resource = (path,age=0) => ({name:cdn+path+".ts",startTime:performance.now()-age});
+  globalThis.flixerResources = [resource("b/part1"),resource("b/part1"),resource("a/part1",60000)];
+  assert.equal((await click()).choices.length,2);
+  globalThis.flixerResources.push(resource("a/part2"),resource("b/part2"));
+  assert.equal((await click()).choices.length,2);
+  assert.deepEqual(casts,[]);
+  globalThis.flixerResources = [resource("b/part1"),resource("b/part2")];
+  assert.equal((await click()).started,true);
+  assert.deepEqual(casts,[cdn+"b/master.m3u8"]);
+});
+
+test("the split button applies the chosen track, muxed quality and destination only at cast time", async t => {
+  const sender = {id:extensionId, url:"https://page.example/", tab:{id:604,active:true}, frameId:0, documentId:"document"};
+  const src = "https://cdn.example/film/master.m3u8";
+  const tracks = [{label:"Original", language:"en",url:"https://cdn.example/en.srt"},
+    {label:"French",language:"fr",url:"https://cdn.example/fr.srt"}];
+  const video = {index:0,src,tracks,sources:[],position:17};
+  const saved = [chrome.scripting.executeScript,chrome.runtime.sendNativeMessage,globalThis.fetch];
+  const state = {selected:"old",selectedName:"Living room",devices:[{id:"new",name:"Bedroom",address:"private"}],
+    casting:false,opensubtitles:{configured:true}};
+  const calls = [];
+  t.after(() => {
+    [chrome.scripting.executeScript,chrome.runtime.sendNativeMessage,globalThis.fetch] = saved;
+    delete chrome.storage.local;
+  });
+  chrome.storage.local = {get:async () => ({defaultSubtitleLanguage:"en"})};
+  chrome.scripting.executeScript = async ({target}) => target.allFrames ?
+    [{frameId:0,documentId:"document",result:{title:"Film",videos:[video]}}] : [{result:18}];
+  globalThis.fetch = async () => new Response('#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080,CODECS="avc1.4d001f"\nsilent.m3u8\n#EXT-X-STREAM-INF:RESOLUTION=1280x720,CODECS="avc1.4d001f,mp4a.40.2"\nmovie.m3u8');
+  chrome.runtime.sendNativeMessage = (_, value, cb) => {
+    calls.push(value);
+    if (value.action === "select") state.selected = value.id;
+    if (value.action === "os_search") return cb({ok:true,result:{results:[{fileId:42,title:"Film"}]}});
+    if (value.action === "os_download") return cb({ok:true,result:{track:{provider:"opensubtitles",fileId:42,language:"fr",label:"Download",content:"WEBVTT"}}});
+    cb({ok:true,result:{...state}});
+  };
+  const send = (action, data={}) => new Promise(resolve =>
+    onMessage.listeners[0]({action,index:0,src,...data},sender,resolve));
+  const menu = await send("player-menu");
+  assert.deepEqual(menu.qualities,[720]);
+  assert.equal(menu.receiver.devices[1].address,undefined);
+  assert.equal(menu.subtitles.options.find(o=>o.key===menu.subtitles.preferred).language,"en");
+  const subtitle = menu.subtitles.options.find(o=>o.language==="fr").key;
+  tracks.reverse();
+  assert.equal((await send("quick-cast",{quality:1080,destination:"new"})).ok,false);
+  assert.equal((await send("quick-cast",{subtitle:"stale"})).ok,false);
+  assert.ok(calls.every(c => c.action === "status"));
+  assert.equal((await send("quick-cast",{subtitle,quality:720,destination:"new"})).started,true);
+  assert.equal(calls.at(-2).action,"select");
+  assert.equal(calls.at(-1).media.url,"https://cdn.example/film/movie.m3u8");
+  assert.equal(calls.at(-1).media.subtitle.language,"fr");
+  const catalog = "opensubtitles";
+  assert.equal((await send("player-download",{catalog,fileId:42})).ok,false);
+  await send("player-search",{catalog,query:"Film",language:"fr"});
+  const downloaded = await send("player-download",{catalog,fileId:42});
+  assert.equal(downloaded.ok,true);
+  await send("quick-cast",{subtitle:downloaded.subtitle});
+  assert.equal(calls.at(-1).media.subtitle.fileId,42);
+  Object.assign(state,{casting:true,title:"Film",subtitleSession:"session",duration:20,position:18});
+  const control = {command:"forward",selected:"new",title:"Film",session:"session"};
+  assert.equal((await send("player-control",{...control,session:"wrong"})).ok,false);
+  assert.equal((await send("player-control",{...control,command:"scan"})).ok,false);
+  assert.equal((await send("player-control",control)).ok,true);
+  assert.deepEqual(calls.at(-1),{action:"seek",position:20});
+});

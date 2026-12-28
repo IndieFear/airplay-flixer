@@ -1,6 +1,8 @@
+import {receiverView, subtitleOptions, fixedVariants} from "./player-menu.js";
+import {quickSources, needsChoice, inspectPlayback} from "./quick-cast.js";
 import {mediaKind, rank, labelFor, inspectPage, downloadable} from "./detection.js";
 
-import {fetchManifest, describeStream, metadataRank} from "./stream-info.js";
+import {parseManifest, fetchManifest, describeStream, metadataRank} from "./stream-info.js";
 
 import {fetchArtwork} from "./artwork.js";
 
@@ -48,6 +50,9 @@ function observe(details, mime = "") {
   const existing = state.candidates.find(item => item.url === details.url);
   if (existing) { existing.kind = kind; existing.seen = Date.now(); existing.requestId = details.requestId; }
   else state.candidates.push({url: details.url, kind, seen: Date.now(), frameId: details.frameId, requestId: details.requestId});
+  const observed = existing || state.candidates.at(-1);
+  observed.documents ||= {};
+  observed.documents[details.frameId] = {id:details.documentId, seen:observed.seen};
   state.candidates = state.candidates.slice(-100);
   state.updated = Date.now();
   persist(details.tabId);
@@ -104,15 +109,23 @@ function native(message) {
 }
 
 const analyses = new WeakMap();
-async function enrich(candidates, state) {
+async function enrich(candidates, state, playback = []) {
   const hls = candidates.filter(c => c.kind === "hls").sort((a,b) => rank(b)-rank(a)).slice(0, 12);
   // Four concurrent bounded reads; cache belongs to this tab and its credentials.
   const results = new Map();
+  for (const {url, text, hits} of playback) {
+    const source = hls.find(c => c.url === url);
+    const parsed = source && parseManifest(text, url);
+    if (!parsed) continue;
+    results.set(url, parsed);
+    source.hits = hits;
+  }
   let index = 0;
   await Promise.all(Array.from({length: Math.min(4, hls.length)}, async () => {
     while (index < hls.length) {
       const c = hls[index++];
       const key = c.url;
+      if (results.has(key)) continue;
       state.manifests ||= {};
       for (const old of Object.keys(state.manifests)) if (!hls.some(item => item.url === old)) delete state.manifests[old];
       let cached = state.manifests[key];
@@ -127,28 +140,58 @@ async function enrich(candidates, state) {
     }
   }));
   for (const c of candidates) if (results.has(c.url)) c.info = results.get(c.url).info;
+  for (const c of candidates) {
+    if (c.info?.role === "master") c.variants = results.get(c.url)?.children || [];
+  }
   // The parent declaration is authoritative for separate audio and variant quality.
   for (const [parent, result] of results) for (const child of result.children) {
     const c = candidates.find(c => c.url === child.url);
-    if (c && c.info?.role !== "master") c.info = {...child, parent};
+    if (c && c.info?.role !== "master") {
+      const duration = c.info?.duration;
+      c.info = {...child, parent, duration};
+      if (child.role === "video" || child.role === "variant") {
+        const master = candidates.find(item => item.url === parent);
+        if (master && duration) master.info = {...master.info, duration};
+        if (master && c.hits) master.hits = Math.max(master.hits || 0, c.hits);
+      }
+    }
   }
 }
 
-async function inspect(tabId) {
+async function inspect(tabId, target) {
   await ready;
   let frames = [];
   try { frames = await chrome.scripting.executeScript({target: {tabId, allFrames: true}, func: inspectPage}); } catch { /* Chrome internal pages cannot be inspected. */ }
   const videos = frames.flatMap(frame => (frame.result?.videos || []).map(video => ({...video, frameId: frame.frameId, title: frame.result.title, mediaTitle: frame.result.mediaTitle})));
   videos.sort((a, b) => Number(b.playing) - Number(a.playing) || b.area - a.area);
-  const video = videos[0];
-  const candidates = [...stateFor(tabId).candidates];
-  for (const item of videos) for (const url of [item.src, ...item.sources]) {
+  const video = target ? videos.find(v => v.frameId === target.frameId && v.index === target.index) : videos[0];
+  if (target) {
+    const frame = frames.find(f => f.frameId === target.frameId);
+    if (!video || video.src !== target.src || frame.documentId !== target.documentId) throw new Error("Video changed. Try again.");
+    if (video.protected) throw new Error("Protected video cannot be cast.");
+  }
+  const candidates = stateFor(tabId).candidates.filter(c => !target ||
+    c.documents?.[target.frameId]?.id === target.documentId)
+    .map(c => target ? {...c, frameId:target.frameId, seen:c.documents[target.frameId].seen} : {...c});
+  for (const item of target ? [video] : videos) for (const url of [item.src, ...item.sources]) {
     if (!url?.startsWith("http")) continue;
     const existing = candidates.find(c => c.url === url);
     if (existing) existing.fromVideo = true;
     else candidates.push({url, kind: mediaKind(url) || "mp4", fromVideo: true, frameId: item.frameId});
   }
-  await enrich(candidates, stateFor(tabId));
+  if (!target || !/^https?:/.test(video.src) || candidates.some(c => c.url === video.src && c.kind === "hls")) {
+    let playback = [];
+    if (target && video.src.startsWith("blob:")) {
+      const urls = candidates.filter(c => c.kind === "hls").sort((a,b) => rank(b)-rank(a)).slice(0,12).map(c => c.url);
+      if (urls.length > 1) {
+        const [frame] = await chrome.scripting.executeScript({
+          target:{tabId, documentIds:[target.documentId]}, func:inspectPlayback, args:[urls, target.loadedAt]
+        }).catch(() => []);
+        if (Array.isArray(frame?.result)) playback = frame.result;
+      }
+    }
+    await enrich(candidates, stateFor(tabId), playback);
+  }
   const score = candidate => rank(candidate) + metadataRank(candidate.info) + (video && candidate.frameId === video.frameId ? 30 : 0);
   const sources = candidates.filter(c => !c.kind.startsWith("subtitle") && c.info?.role !== "subtitle")
     .sort((a, b) => score(b) - score(a) || b.seen - a.seen)
@@ -188,6 +231,105 @@ async function cast(tabId, url, subtitle, subtitleOffset = 0, dlnaSubtitleMode =
   const source = page.sources.find(item => item.url === url) || (!url ? page.sources[0] : null);
   if (!source) throw new Error("No stream detected. Reload the page and play the video before casting.");
   const video = page.videos.find(v => v.src === source.url || v.sources.includes(source.url)) || page.videos.find(v => v.frameId === source.frameId) || page.video;
+  return sendCast(tabId, page, video, source, subtitle, subtitleOffset, dlnaSubtitleMode);
+}
+
+async function playerAction(message, sender) {
+  const tabId = sender.tab.id;
+  const status = await native({action:"status"});
+  if (message.action === "player-status") return receiverView(status);
+  if (message.action === "player-scan") return receiverView(await native({action:"scan"}));
+  if (["player-search","player-download"].includes(message.action)) {
+    const prefix = message.catalog === "opensubtitles" ? "os" : message.catalog === "subdl" ? "sd" : null;
+    if (!prefix || !status[message.catalog]?.configured) throw new Error("Configure a subtitle catalog in Settings.");
+    const state = stateFor(tabId);
+    const key = JSON.stringify([sender.documentId, message.index, message.src, prefix]);
+    if (message.action === "player-search") {
+      const {query, language} = message;
+      if (typeof query !== "string" || query.length > 200 || typeof language !== "string") throw new Error("Invalid search.");
+      const episode = query.match(/\bS(\d{1,3})E(\d{1,3})\b/i);
+      const data = await native({action:prefix+"_search", query:episode ? query.slice(0,episode.index).trim() : query,
+        language, type:episode ? "episode" : "movie", season_number:Number(episode?.[1] || 1), episode_number:Number(episode?.[2] || 1), page:1});
+      const results = data.results.slice(0,20).map(({fileId,title,release,filename}) => ({fileId,title,release:release || filename}));
+      state.search = {key, ids:results.map(r => r.fileId)};
+      persist(tabId);
+      return {results};
+    }
+    if (state.search?.key !== key || !state.search.ids.includes(message.fileId)) throw new Error("Search again before downloading.");
+    const {track} = await native({action:prefix+"_download", fileId:message.fileId});
+    state.playerTrack = {documentId:sender.documentId, index:message.index, src:message.src, track};
+    persist(tabId);
+    return {subtitle:subtitleOptions([track]).options[2].key};
+  }
+  if (message.action === "player-control") {
+    const {command, session, selected, title} = message;
+    if (!status.casting || status.selected !== selected || (status.subtitleSession || null) !== session ||
+        status.title !== title) throw new Error("Playback changed. Open the controls again.");
+    let request;
+    if (command === "toggle" && (status.pauseable !== false || status.paused)) request = {action:"toggle"};
+    if (command === "stop") request = {action:"stop"};
+    if (["back","forward"].includes(command) && status.duration > 0 && status.seekable !== false) {
+      request = {action:"seek", position:Math.min(status.duration, Math.max(0, (status.position || 0) + (command === "back" ? -10 : 10)))};
+    }
+    if (!request) throw new Error("Control unavailable.");
+    const result = await native(request);
+    if (command === "stop") {
+      latestCast = undefined;
+      chrome.action.setBadgeText({tabId, text:""});
+    }
+    return receiverView(result);
+  }
+  return quickCast(message, sender, status);
+}
+
+async function quickCast(message, sender, status) {
+  const tabId = sender.tab.id;
+  const target = {frameId:sender.frameId, documentId:sender.documentId, index:message.index, src:message.src, loadedAt:message.loadedAt};
+  if (status.casting) return {controls:receiverView(status)};
+  const page = await inspect(tabId, target);
+  const video = page.video;
+  const choices = quickSources(video, page.videos, page.sources);
+  const imported = stateFor(tabId).playerTrack;
+  if (imported && imported.documentId === target.documentId && imported.index === target.index && imported.src === target.src) {
+    page.subtitles.unshift(imported.track);
+  }
+  const {defaultSubtitleLanguage:preference} = await chrome.storage.local.get("defaultSubtitleLanguage");
+  const subtitles = subtitleOptions(page.subtitles, preference);
+  if (message.action === "player-menu") {
+    const variants = choices.length === 1 ? fixedVariants(choices[0]) : [];
+    return {receiver:receiverView(status), subtitles, title:page.title,
+      qualities:[...new Set(variants.map(v => v.height))]};
+  }
+  if (!choices.length) throw new Error("No suitable stream. Play the video or open the extension.");
+  if (!status.selected && !message.destination) {
+    await chrome.action.openPopup({windowId:sender.tab.windowId});
+    return {popup:true};
+  }
+  if (!message.choice && needsChoice(video, page.videos, choices, message.loadedAt)) {
+    return {choices:choices.map(s => ({
+      active:!!s.hits,
+      url:s.url, label:s.label, duration:s.info?.duration,
+      detail:new URL(s.url).hostname + " · " + labelFor(s.url, 0)
+    }))};
+  }
+  let source = message.choice ? choices.find(s => s.url === message.choice) : choices[0];
+  if (!source) throw new Error("Source changed. Try again.");
+  if (message.quality) {
+    const variant = fixedVariants(source).find(v => v.height === message.quality);
+    if (!variant) throw new Error("Quality unavailable. Choose Automatic.");
+    source = {url:variant.url, kind:"hls", label:variant.height + "p"};
+  }
+  const option = subtitles.options.find(o => o.key === (message.subtitle ?? subtitles.preferred));
+  if (!option) throw new Error("Subtitle track changed. Choose it again.");
+  if (message.destination && message.destination !== status.selected) {
+    if (!status.devices?.some(d => d.id === message.destination && d.canCast !== false)) throw new Error("Device unavailable. Scan again.");
+    status = await native({action:"select", id:message.destination});
+  }
+  const result = await sendCast(tabId, page, video, source, option.index ?? option.key, 0, "auto", status, target);
+  return {started:true, receiver:receiverView(result)};
+}
+
+async function sendCast(tabId, page, video, source, subtitle, subtitleOffset, dlnaSubtitleMode, status, target) {
   subtitle ??= preferredSubtitle(page.subtitles, (await chrome.storage.local.get("defaultSubtitleLanguage")).defaultSubtitleLanguage);
   const selected = subtitleSet(page.subtitles, subtitle === "auto" && page.recommendedSubtitle != null ? page.recommendedSubtitle : subtitle);
   const track = selected.primary;
@@ -195,13 +337,27 @@ async function cast(tabId, url, subtitle, subtitleOffset = 0, dlnaSubtitleMode =
   const relevantOrigins = new Set([source.url, ...selected.tracks.map(t => t.url)].filter(Boolean).map(value => new URL(value).origin));
   const headersByOrigin = Object.fromEntries(Object.entries(stateFor(tabId).headers).filter(([origin]) => relevantOrigins.has(origin)));
   const media = {url:source.url, kind:source.kind, title:page.title, position:video?.position || 0, duration:video?.duration || 0, subtitle:track, subtitles:selected.tracks, headersByOrigin, dlnaSubtitleMode};
-  if ((await native({action:"status"})).selectedProtocol !== "dlna") media.artwork = await fetchArtwork(page.artwork);
+  if ((status || await native({action:"status"})).selectedProtocol !== "dlna") media.artwork = await fetchArtwork(page.artwork);
   if (new TextEncoder().encode(JSON.stringify(media)).length > 850000) delete media.artwork;
   if (new TextEncoder().encode(JSON.stringify(media)).length > 850000) throw new Error('These subtitle tracks are too large to send together. Choose another language or turn off external subtitles.');
+  if (target) {
+    const [check] = await chrome.scripting.executeScript({
+      target:{tabId, documentIds:[target.documentId]},
+      func: (index, src) => {
+        const player = document.querySelectorAll("video")[index];
+        return player && player === globalThis.flixerClickedVideo && !player.mediaKeys &&
+          (player.currentSrc || player.src) === src ? player.currentTime : null;
+      },
+      args:[video.index, video.src]
+    });
+    if (!Number.isFinite(check?.result)) throw new Error("Video changed. Try again.");
+    media.position = check.result;
+    video.documentId = target.documentId;
+  }
   const attempt = latestCast = Symbol();
   const result = await native({action:"cast", media});
   chrome.action.setBadgeText({tabId, text: "TV"});
-  chrome.action.setBadgeBackgroundColor({tabId, color: "#1673ef"});
+  chrome.action.setBadgeBackgroundColor({tabId, color: "#bb390f"});
   confirmAndPause(tabId, video, result, source, track, attempt).catch(() => {});
   return result;
 }
@@ -213,20 +369,20 @@ async function confirmAndPause(tabId, video, castState, source, track, attempt) 
     if (!state.casting || state.title !== castState.title || state.selected !== castState.selected ||
         state.subtitleSession !== castState.subtitleSession) return;
     if (state.confirmed) {
-      const protocol = state.selectedProtocol === "dlna" ? "DLNA" : "AirPlay";
+      const protocol = state.selectedProtocol === "vlc" ? "Local" : state.selectedProtocol === "dlna" ? "DLNA" : "AirPlay";
       const stream = state.stream;
       const rate = stream?.segmentBitrate ?? stream?.declaredBitrate;
-      const picture = stream?.height
-        ? [`${stream.height}p`, rate ? `${stream.segmentBitrate == null ? "Declared " : "≈ "}${(rate / 1e6).toFixed(1)} Mb/s` : ""].filter(Boolean).join(" · ")
-        : source.label;
-      const subtitles = track?.off ? "External subtitles off" : track?.label ? `Selected subtitles: ${track.label}` : "";
-      const heading = `Casting to ${state.selectedName || "your device"} · ${protocol}`;
+      const height = stream?.height || source.info?.height;
+      const picture = height ? (stream?.height || source.info?.role !== "master" ? "" : "Up to ") + height + "p" : source.kind.toUpperCase();
+      const subtitles = track?.language && track.language !== "und" ? "CC " + track.language.toUpperCase() : "";
+      const heading = "Casting to " + (state.selectedName || "your device");
+      const details = [state.title || "Web video", protocol, picture, rate ? (rate / 1e6).toFixed(1) + " Mb/s" : "", subtitles].filter(Boolean);
       const {theme} = await chrome.storage.local.get("theme").catch(() => ({}));
       if (latestCast !== attempt) return;
       await chrome.scripting.executeScript({
-        target: {tabId, frameIds: [video.frameId]},
+        target: video.documentId ? {tabId, documentIds:[video.documentId]} : {tabId, frameIds: [video.frameId]},
         func: showCastNotice,
-        args: [video.index, video.src, heading, [state.title, picture, subtitles].filter(Boolean), theme || "system"]
+        args: [video.index, video.src, heading, details, theme || "system", !!video.documentId]
       });
       return;
     }
@@ -237,41 +393,68 @@ async function confirmAndPause(tabId, video, castState, source, track, attempt) 
 }
 
 // Serialized by Chrome and run inside the frame that owns the video.
-function showCastNotice(index, originalSource, heading, details, theme) {
+function showCastNotice(index, originalSource, heading, details, theme, clicked) {
   const current = document.querySelectorAll("video")[index];
-  if (!current || (current.currentSrc || current.src) !== originalSource) return;
+  if (!current || (clicked && current !== globalThis.flixerClickedVideo) || (current.currentSrc || current.src) !== originalSource) return;
+  globalThis.flixerRemoveNotice?.();
   current.pause();
 
   const fullscreen = document.fullscreenElement;
-  if (fullscreen === current) return;
+  if (fullscreen === current || globalThis.flixerConfirmed?.() === false) return;
   const toast = document.createElement("div");
   toast.className = "flixer-surface";
   toast.dataset.theme = theme;
   toast.style.cssText = "position:fixed;margin:0;padding:0;border:0;z-index:2147483647;pointer-events:none";
   const root = toast.attachShadow({mode: "closed"});
-  const panel = document.createElement("div");
-  panel.setAttribute("role", "status");
-  panel.style.cssText = "box-sizing:border-box;background:var(--surface, #1c2032);color:var(--text, #f3f3ff);border:1px solid var(--line, #ffffff30);border-radius:var(--radius-card, 14px);padding:10px 14px;box-shadow:var(--shadow, 0 8px 28px #13154626);font:13px/1.5 var(--font-ui, system-ui),sans-serif;overflow-wrap:anywhere";
-  const title = document.createElement("strong");
-  title.style.color = "var(--accent, #bcb2ff)";
-  title.textContent = heading;
-  panel.append(title);
-  for (const value of details) {
-    const line = document.createElement("div");
-    line.textContent = value;
-    panel.append(line);
-  }
-  root.append(panel);
+  // Only the static shell is HTML. Titles, device names and track names are untrusted.
+  root.innerHTML = `
+    <style>
+      section {
+        display:flex; align-items:center; gap:13px; overflow:hidden; position:relative;
+        background:color-mix(in srgb,var(--surface,#18181a) 91%,transparent);
+        backdrop-filter:blur(26px) saturate(135%); color:var(--text,#fff);
+        box-shadow:0 2px 6px #0001,0 12px 40px #0004; padding:14px 16px;
+        border:1px solid var(--line,#ffffff26); border-radius:18px;
+        font:13px/1.35 var(--font-ui,system-ui),sans-serif; text-align:left; direction:ltr;
+      }
+      svg { flex:none; width:27px; height:27px; color:var(--text,#fff) }
+      div { min-width:0 }
+      span,strong,small { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+      span { font-size:12px; font-weight:550; color:var(--accent,#ff9065) }
+      strong { font-size:15px; font-weight:640; letter-spacing:-.3px; margin:2px 0 }
+      small { color:var(--muted,#c0c0c0); font-size:11.5px; font-variant-numeric:tabular-nums }
+      @media(prefers-reduced-motion:no-preference) {
+        section { animation:enter .34s cubic-bezier(.15,.83,.3,1) both,leave .24s 4.75s ease-in forwards }
+        section::after { content:""; position:absolute; inset:auto 0 0; height:2px; background:var(--signal,#ff622b); transform-origin:left; animation:expire 4.9s linear forwards }
+        svg path:last-child { animation:lift .46s .08s cubic-bezier(.2,.8,.2,1) both }
+      }
+      @keyframes enter { from { opacity:0; transform:translateY(12px) scale(.97) } }
+      @keyframes leave { to { opacity:0; transform:translateY(6px) } }
+      @keyframes expire { to { transform:scaleX(0) } }
+      @keyframes lift { from { opacity:0; transform:translateY(5px) } }
+    </style>
+    <section role="status">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/>
+        <path d="m12 13 6 8H6z" fill="#ff622b" stroke="#ff622b"/>
+      </svg>
+      <div><span></span><strong></strong><small></small></div>
+    </section>`;
+  root.querySelector("span").textContent = heading;
+  root.querySelector("strong").textContent = details[0];
+  root.querySelector("small").textContent = details.slice(1).join(" · ");
   const reposition = () => {
     if (!current.isConnected || !toast.isConnected) return remove();
     const bounds = current.getBoundingClientRect();
     const left = Math.max(0, bounds.left);
     const top = Math.max(0, bounds.top);
     const width = Math.min(innerWidth, bounds.right) - left;
-    toast.style.display = width >= 160 && top + 60 < Math.min(innerHeight, bounds.bottom) ? "block" : "none";
-    toast.style.left = `${left + 12}px`;
-    toast.style.top = `${top + 12}px`;
-    toast.style.width = `${Math.min(width - 24, 360)}px`;
+    const height = Math.min(innerHeight, bounds.bottom) - top;
+    const size = Math.min(width - 24, 354);
+    toast.style.display = width >= 176 && height >= 108 ? "block" : "none";
+    toast.style.left = `${left + (width - size) / 2}px`;
+    toast.style.width = `${size}px`;
+    toast.style.top = `${top + Math.max(6, height - toast.offsetHeight - Math.min(68,height * .16))}px`;
   };
   const remove = () => {
     window.removeEventListener("scroll", reposition, true);
@@ -279,14 +462,16 @@ function showCastNotice(index, originalSource, heading, details, theme) {
     document.removeEventListener("fullscreenchange", remove);
     current.removeEventListener("play", remove);
     toast.remove();
+    if (globalThis.flixerRemoveNotice === remove) delete globalThis.flixerRemoveNotice;
   };
+  globalThis.flixerRemoveNotice = remove;
   (fullscreen || document.documentElement).append(toast);
   window.addEventListener("scroll", reposition, {capture: true, passive: true});
   window.addEventListener("resize", reposition);
   document.addEventListener("fullscreenchange", remove);
   current.addEventListener("play", remove);
   reposition();
-  setTimeout(remove, 7500);
+  setTimeout(remove, 5000);
 }
 
 const probeKinds = new Set(["hls", "mp4", "mkv", "webm"]);
@@ -351,7 +536,14 @@ async function downloadVideo(tabId, url, subtitle) {
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return;
   if (sender.tab) {
-    if (message?.action !== "open-player-popup" || !sender.tab.active || !/^https?:/.test(sender.url || "") || !chrome.action.openPopup) return;
+    if (!sender.tab.active || !/^https?:/.test(sender.url || "")) return;
+    if (["quick-cast","player-menu","player-status","player-control","player-scan","player-search","player-download"].includes(message?.action) && Number.isInteger(sender.frameId) && sender.documentId &&
+        Number.isInteger(message.index) && message.index >= 0 && typeof message.src === "string") {
+      playerAction(message, sender).then(result => respond({ok:true, ...result}),
+        error => respond({ok:false, error:error.message}));
+      return true;
+    }
+    if (message?.action !== "open-player-popup" || !chrome.action.openPopup) return;
     chrome.action.openPopup({windowId: sender.tab.windowId}).then(
       () => respond({ok: true}),
       () => respond({ok: false})
