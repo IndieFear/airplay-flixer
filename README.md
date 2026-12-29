@@ -18,16 +18,18 @@ Cast web videos from Chrome to Apple TV or a compatible DLNA receiver using a ma
 ## Install
 
 1. Extract the **Mac-arm64.zip** release archive, move **Airplay Flixer.app** to **Applications** and open it. Allow local network access if prompted.
-2. In `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select the **Chrome Extension** folder from the ZIP.
+2. Choose **Install Chrome extension…** in the Mac menu bar. In `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select the **Chrome Extension** folder revealed in Finder. Leave Developer mode on.
 3. In **Playback**, choose a device. Pair your Apple TV if prompted, then play a video in Chrome and click the cast icon over the video. If a cast is already active, the icon opens the controls.
 
 The prebuilt app targets **Apple Silicon with macOS 26 or later**. The Mac and TV must be on the same network. Install FFmpeg with `brew install ffmpeg` for HLS downloads, subtitle synchronization and DLNA burn-in. macOS may ask for approval on first launch. [Apple installation guidance](https://support.apple.com/en-us/102445)
 
 ## Updates
 
-Install v0.22.0 manually once if upgrading from an earlier release. The Mac app then checks GitHub daily while running. By default Sparkle downloads signed updates and prepares them for installation when you quit. Use **Updates** in the menu bar to check now or change these settings. A requested restart waits for casting, pairing, video downloads and subtitle analysis to finish. The app is locally signed and has no Apple notarization.
+If using v0.21.0 or earlier, install the latest Mac app manually once. The Mac app then checks GitHub daily while running. By default Sparkle downloads signed updates and prepares them for installation when you quit. Use **Updates** in the menu bar to check now or change these settings. A requested restart waits for casting, pairing, video downloads and subtitle analysis to finish. The app is locally signed and has no Apple notarization.
 
-For Chrome, replace the contents of your unpacked extension folder with the new Chrome ZIP and click **Reload** in `chrome://extensions`. If you loaded the extension directly from the app bundle, just reload it after the Mac update.
+**One-time Chrome migration for existing users** — After opening v0.23.0 or later, repeat step 2 above without uninstalling the old extension. Use `~/Library/Application Support/Airplay Flixer/Chrome Extension` (press ⌘⇧G in the folder picker). Keeping the same extension ID preserves local preferences. Refresh open video tabs.
+
+On launch the Mac app copies newer bundled versions into this folder. Chrome checks local files about once a minute, then reloads when the companion is reachable, playback and other tasks are idle and the popup is closed. No extension files are downloaded by Chrome. If Chrome is asleep, checks may be delayed. Confirm the automatic update message in **Settings → Updates**. The separate Chrome ZIP and the copy in the download folder are for manual updates only.
 
 ## Build from source
 

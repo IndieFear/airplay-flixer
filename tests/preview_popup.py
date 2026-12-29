@@ -19,7 +19,7 @@ if(mode==='setup'){demo.casting=false;demo.selected='';demo.selectedName='';}
 demo.opensubtitles={configured:mode==='os',connected:false,username:''};demo.subtitleImportable=true;demo.dlnaExternalSubtitles=true;demo.dlnaAutomaticSubtitles=true;demo.subdl={configured:mode==='sd'};
 demo.videoDownload={state:'idle'};demo.videoDownloadSubtitles=true;demo.sourceAnalysis=true;
 let stamp=Date.now();
-window.chrome={storage:{local:{get:async()=>({theme:new URLSearchParams(location.search).get("theme")}),set:async()=>{}}},tabs:{query:async()=>[{id:1}]},runtime:{getManifest:()=>({version:"0.22.0"}),sendMessage:async(m)=>{
+window.chrome={storage:{local:{get:async()=>({theme:new URLSearchParams(location.search).get("theme")}),set:async()=>{}}},tabs:{query:async()=>[{id:1}]},runtime:{getManifest:()=>({version:"0.23.0"}),sendMessage:async(m)=>{
 if(m.action==='source_probes')return {ok:true,result:[]};
 if(mode==='offline'&&m.action==='status')return {ok:false,error:'Ouvre Airplay Flixer sur le Mac, puis réessaie.'};
 const now=Date.now();if(demo.casting&&!demo.paused)demo.position+=(now-stamp)/1000;stamp=now;
