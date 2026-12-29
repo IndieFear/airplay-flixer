@@ -1,19 +1,79 @@
-<p align="center"><img src="extension/icons/app.svg" width="96" alt="Airplay Flixer icon"></p>
+<p align="center">
+  <img src="extension/icons/app.svg" width="100" alt="Airplay Flixer icon">
+</p>
 
-# Airplay Flixer
+<h1 align="center">Airplay Flixer</h1>
+<p align="center"><strong>Cast web videos from Chrome to your TV in one click.</strong></p>
+<p align="center">A native macOS companion and Chrome extension for AirPlay and DLNA, with subtitles, playback controls and downloads.</p>
 
-Cast web videos from Chrome to Apple TV or a compatible DLNA receiver using a macOS menu bar companion.
+<p align="center">
+  <a href="https://github.com/IndieFear/airplay-flixer/releases/latest"><strong>Download for Mac</strong></a> ·
+  <a href="#install">Installation</a> ·
+  <a href="https://github.com/IndieFear/airplay-flixer/issues">Report an issue</a>
+</p>
 
-[Download the latest release](https://github.com/IndieFear/airplay-flixer/releases/latest) · [Report an issue](https://github.com/IndieFear/airplay-flixer/issues)
+<p align="center">
+  <img src="docs/screenshots/one-click-cast.png" width="920" alt="Airplay Flixer in-player cast button, confirmation and playback controls in Chrome">
+</p>
+<p align="center"><em>Cast from the video itself and control playback without leaving your browser.</em></p>
 
-## Features
+## What you can do
 
-| Category | What you can do |
-| --- | --- |
-| **Casting** | Detect video streams, choose the quality and cast to an AirPlay or DLNA device on your network. Click the video cast icon to start immediately, or use its arrow to choose a device, subtitle track and quality. Fixed resolutions are available for HLS variants with confirmed integrated audio. If detection is uncertain, play a few seconds and retry or choose manually on the video. Shift-click for advanced options. |
-| **Playback** | Play, pause, seek and stop from Chrome when the receiver supports those controls. See the available resolution and bitrate. The browser video pauses when the TV confirms playback. |
-| **Subtitles** | Choose a track for one cast or set a default language. Find tracks on OpenSubtitles or SubDL, adjust the timing, or use local auto-sync on AirPlay. On DLNA, try a separate SRT with automatic burn-in as a fallback. |
-| **Downloads** | Save a video to your Mac with the selected external subtitle track as a matching SRT file. |
+| | Feature | |
+| :---: | :--- | :--- |
+| 📺 | **One-click casting** | Cast directly from a video to your saved Apple TV or compatible DLNA receiver. |
+| 🎛️ | **Playback controls** | Play, pause, skip, seek and stop when supported by the receiver. View resolution and bitrate. |
+| 🎞️ | **Video sources & quality** | Detect available streams and select automatic or fixed HLS quality when integrated audio is confirmed. |
+| 💬 | **Subtitles** | Use embedded or external tracks, search OpenSubtitles and SubDL, adjust timing, and use local auto-sync on AirPlay. DLNA can use separate SRT or burn-in. |
+| ⬇️ | **Downloads** | Save compatible videos and their selected external subtitle track to your Mac. |
+| 🔄 | **Automatic updates** | The Mac companion checks for signed updates with Sparkle; from v0.23.0, the managed Chrome extension updates alongside it. |
+| 🌗 | **Light & dark mode** | Use your system appearance or choose a theme for the popup and in-player controls. |
+
+## See it in action
+
+<p align="center">
+  <img src="docs/screenshots/playback.png" width="920" alt="Airplay Flixer ready to cast, now playing and settings screens in light and dark modes">
+</p>
+<p align="center"><em>Ready to cast · Now playing · Settings</em></p>
+
+<sub>UI screenshots from the v0.21 development preview using demo data. The current release adds automatic Mac and managed Chrome extension updates.</sub>
+
+## Website compatibility
+
+Airplay Flixer is designed to work across streaming websites, not just a predefined list of services. Its Chrome extension detects compatible web video sources and streams them to your TV.
+
+Looking for websites to explore? See the community-maintained [FMHY video directory](https://fmhy.net/video).
+
+> Compatibility depends on the video format, the site and the receiver. DRM-protected streams, unsupported formats and some embedded players may not work. Use Airplay Flixer only with content you are authorized to access, cast or download. The external directory is not an affiliation or a compatibility guarantee.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A["Streaming website<br/>Video in Chrome"] --> B["Chrome extension<br/>Detect video & subtitles"]
+    B <-->|Native messaging| C["macOS companion<br/>Manage playback & relay"]
+    C -->|AirPlay| D["Apple TV"]
+    C -->|DLNA| E["Compatible smart TV"]
+    C -->|Optional| F["Local video download"]
+```
+
+The Chrome extension detects a playable source and sends it to the companion running on your Mac. The companion manages the connection, playback and subtitle handling. The Mac and your receiver must be on the same local network.
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Chrome
+    participant Mac as Mac companion
+    participant TV as Apple TV / DLNA
+    User->>Chrome: Play a video and click Cast
+    Chrome->>Mac: Send source, quality and subtitles
+    Mac->>TV: Start playback
+    TV-->>Mac: Confirm playback
+    Mac-->>Chrome: Report status
+    Chrome-->>User: Show playback controls
+```
+
+If detection is uncertain, play the video for a few seconds and retry, or select a source manually. Use the arrow beside the cast button for destination, subtitle and quality settings; Shift-click opens advanced options.
 
 ## Install
 
