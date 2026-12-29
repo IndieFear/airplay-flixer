@@ -1,6 +1,10 @@
 import AppKit
+import Sparkle
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUUpdaterDelegate {
+    private lazy var updates = SPUStandardUpdaterController(
+        startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
+    private var pendingInstall: (() -> Void)?
     private var item: NSStatusItem!
     private var engine: Process?
     private var timer: Timer?
@@ -30,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try registerExtension()
             try startEngine()
         } catch { alert(error.localizedDescription) }
+        updates.startUpdater()
         rebuildMenu()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refresh() }
@@ -106,6 +111,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.polling = false
             if case .success(let value) = result {
                 self.state = value
+                if let install = self.pendingInstall, !self.busy, Self.canRestart(value) {
+                    self.pendingInstall = nil
+                    install()
+                    return
+                }
                 self.playbackPanel?.update(value, busy: self.busy)
                 self.item.button?.toolTip = value["message"] as? String ?? "Airplay Flixer"
                 self.rebuildMenu()
@@ -172,7 +182,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(menuItem("Install Chrome extension…", #selector(showExtension)))
         menu.addItem(menuItem("View log", #selector(showLog)))
         menu.addItem(menuItem("About Airplay Flixer…", #selector(showAbout)))
-        menu.addItem(menuItem("Check for Updates…", #selector(checkUpdates)))
+        let updateMenu = NSMenu()
+        updateMenu.autoenablesItems = false
+        let check = menuItem("Check for Updates…", #selector(checkUpdates))
+        check.isEnabled = updates.updater.canCheckForUpdates
+        updateMenu.addItem(check)
+        updateMenu.addItem(.separator())
+        let automatic = menuItem("Check Automatically", #selector(toggleChecks))
+        automatic.state = updates.updater.automaticallyChecksForUpdates ? .on : .off
+        updateMenu.addItem(automatic)
+        let download = menuItem("Install Updates on Quit", #selector(toggleDownloads))
+        download.state = updates.updater.automaticallyDownloadsUpdates ? .on : .off
+        download.isEnabled = automatic.state == .on
+        updateMenu.addItem(download)
+        let entry = menuItem(pendingInstall == nil ? "Updates" : "Update waiting for activity to finish")
+        entry.submenu = updateMenu
+        menu.addItem(entry)
         menu.addItem(.separator())
         let quit = menuItem("Quit Airplay Flixer", #selector(quitApp))
         quit.keyEquivalent = "q"
@@ -291,48 +316,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let engineVersion = state["version"] as? String {
             details += "\nCompanion engine " + engineVersion
         }
-        showUpdateDialog(title: "About Airplay Flixer", details: details, showRelease: false)
-    }
-
-    @objc private func checkUpdates() {
-        guard let url = URL(string: "https://api.github.com/repos/IndieFear/airplay-flixer/releases/latest") else { return }
-        var request = URLRequest(url: url, timeoutInterval: 12)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                guard (response as? HTTPURLResponse)?.statusCode == 200,
-                      let data, let release = try? JSONDecoder().decode(GitHubRelease.self, from: data),
-                      release.tag_name.range(of: #"^v?[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else {
-                    self.showUpdateDialog(title: "Update check failed", details: "Could not check GitHub. Try again later.", showRelease: false)
-                    return
-                }
-                let latest = String(release.tag_name.dropFirst(release.tag_name.hasPrefix("v") ? 1 : 0))
-                let available = latest.compare(self.appVersion, options: .numeric) == .orderedDescending
-                self.showUpdateDialog(
-                    title: available ? "Update available" : "Airplay Flixer is up to date",
-                    details: "Installed: \(self.appVersion)\nLatest release: \(latest)",
-                    showRelease: available
-                )
-            }
-        }.resume()
-    }
-
-    private struct GitHubRelease: Decodable {
-        let tag_name: String
-    }
-
-    private func showUpdateDialog(title: String, details: String, showRelease: Bool) {
         NSApp.activate(ignoringOtherApps: true)
         let dialog = NSAlert()
-        dialog.messageText = title
+        dialog.messageText = "About Airplay Flixer"
         dialog.informativeText = details
-        if showRelease { dialog.addButton(withTitle: "Open GitHub Release") }
-        dialog.addButton(withTitle: "Close")
-        if dialog.runModal() == .alertFirstButtonReturn, showRelease,
-           let url = URL(string: "https://github.com/IndieFear/airplay-flixer/releases/latest") {
-            NSWorkspace.shared.open(url)
+        dialog.runModal()
+    }
+
+    @objc private func checkUpdates() { updates.checkForUpdates(nil) }
+    @objc private func toggleChecks() { updates.updater.automaticallyChecksForUpdates.toggle() }
+    @objc private func toggleDownloads() { updates.updater.automaticallyDownloadsUpdates.toggle() }
+
+    static func canRestart(_ status: [String: Any]) -> Bool {
+        guard status["casting"] as? Bool == false, status["pairing"] as? Bool == false else { return false }
+        return ["videoDownload", "autoSync"].allSatisfy {
+            guard let task = status[$0] as? [String: Any], let phase = task["state"] as? String else { return false }
+            return phase != "running"
         }
+    }
+
+    // Wait for a fresh engine response, even if the previous poll looked idle.
+    func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
+                 untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
+        pendingInstall = installHandler
+        refresh()
+        return true
     }
 
     @objc private func showLog() { NSWorkspace.shared.open(folder.appendingPathComponent("companion.log")) }

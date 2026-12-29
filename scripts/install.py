@@ -26,7 +26,7 @@ if target.exists():
         # Keep an existing installation recoverable.
         target.rename(applications / f'Airplay Flixer.previous-{time.time_ns()}.app')
 if copy_required:
-    shutil.copytree(source, target)
+    shutil.copytree(source, target, symlinks=True)
 # Ignore Finder bookkeeping inherited from a File Provider source folder.
 for name in ('com.apple.FinderInfo', 'com.apple.ResourceFork'):
     subprocess.run(['/usr/bin/xattr', '-d', name, str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
