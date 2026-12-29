@@ -18,6 +18,8 @@ import sysconfig
 import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
+import sparkle_sdk as sparkle
+
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
 APP = DIST / 'Airplay Flixer.app'
@@ -84,9 +86,13 @@ def main():
     resources = contents / 'Resources'
     (contents / 'MacOS').mkdir(parents=True)
     resources.mkdir()
+    sdk = sparkle.extract_sdk(Path(staging.name) / 'sdk')
+    frameworks = contents / 'Frameworks'
+    shutil.copytree(sdk / 'Sparkle.framework', frameworks / 'Sparkle.framework', symlinks=True)
+    shutil.copy2(sdk / 'LICENSE', resources / 'Sparkle-LICENSE.txt')
     shutil.copytree(DIST / 'engine-build/FlixerEngine', resources / 'engine')
     bundled_extension = resources / 'extension'
-    shutil.copytree(ROOT / 'extension', bundled_extension, ignore=shutil.ignore_patterns('.DS_Store'))
+    shutil.copytree(ROOT / 'extension', bundled_extension, ignore=shutil.ignore_patterns('.DS_Store', '* [0-9].js', '* [0-9].css'))
     iconset = Path(staging.name) / 'AirplayFlixer.iconset'
     renderer = ROOT / 'build/render-icons'
     run('/usr/bin/swiftc', '-module-cache-path', ROOT / 'build/swift-cache', ROOT / 'scripts/render_icons.swift', '-o', renderer, '-framework', 'AppKit')
@@ -95,12 +101,17 @@ def main():
     shutil.copy2(ROOT / 'README.md', resources / 'README.md')
     (resources / 'extension-id.txt').write_text(identifier + '\n')
     executable = contents / 'MacOS/AirplayFlixer'
-    run('/usr/bin/swiftc', '-O', '-target', f'{platform.machine()}-apple-macos13.0', '-module-cache-path', ROOT / 'build/swift-cache', ROOT / 'native/MenuBar.swift', ROOT / 'native/PlaybackPanel.swift', '-o', executable, '-framework', 'AppKit')
+    run('/usr/bin/swiftc', '-O', '-target', f'{platform.machine()}-apple-macos13.0', '-module-cache-path', ROOT / 'build/swift-cache', ROOT / 'native/MenuBar.swift', ROOT / 'native/PlaybackPanel.swift', '-o', executable,
+        '-framework', 'AppKit', '-F', frameworks, '-framework', 'Sparkle',
+        '-Xlinker', '-rpath', '-Xlinker', '@executable_path/../Frameworks')
     minimum = minimum_macos(executable, resources / 'engine/_internal/Python')
     info = {
-        'CFBundleIdentifier': 'com.airplay-flixer.app', 'CFBundleName': 'Airplay Flixer',
+        'CFBundleIdentifier': sparkle.ACCOUNT, 'CFBundleName': 'Airplay Flixer',
         'CFBundleDisplayName': 'Airplay Flixer', 'CFBundleExecutable': 'AirplayFlixer',
-        'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': manifest['version'], 'CFBundleVersion': '1',
+        'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': manifest['version'], 'CFBundleVersion': sparkle.build_number(manifest['version']),
+        'SUFeedURL': sparkle.FEED, 'SUPublicEDKey': sparkle.PUBLIC_KEY,
+        'SUEnableAutomaticChecks': True, 'SUAutomaticallyUpdate': True, 'SUScheduledCheckInterval': 86400,
+        'SUVerifyUpdateBeforeExtraction': True, 'SURequireSignedFeed': True, 'SURequireFeedBundleIdentifier': True,
         'CFBundleIconFile': 'AirplayFlixer.icns',
         'LSUIElement': True, 'LSMinimumSystemVersion': minimum, 'NSHighResolutionCapable': True,
         'NSLocalNetworkUsageDescription': 'Airplay Flixer finds your Apple TV and sends the videos you choose to cast.',
@@ -115,13 +126,13 @@ def main():
     run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
     if APP.exists():
         shutil.rmtree(APP)
-    shutil.copytree(app, APP)
+    shutil.copytree(app, APP, symlinks=True)
     # Convenient, separate folder for Chrome's "Load unpacked" picker.
     extension = DIST / 'Chrome Extension'
     if extension.exists():
         shutil.rmtree(extension)
     shutil.copytree(bundled_extension, extension)
-    run('/usr/bin/ditto', '-c', '-k', '--keepParent', app, DIST / 'Airplay-Flixer-mac.zip')
+    run('/usr/bin/ditto', '-c', '-k', '--norsrc', '--keepParent', app, DIST / f"Airplay-Flixer-{manifest['version']}-update.zip")
     with ZipFile(DIST / 'Airplay-Flixer-Chrome.zip', 'w', ZIP_DEFLATED) as archive:
         for path in sorted(extension.rglob('*')):
             if path.is_file():
@@ -132,6 +143,7 @@ def main():
     shutil.move(app, share / app.name)
     shutil.copytree(extension, share / extension.name)
     copy_notices(share / 'Third-party notices')
+    shutil.copy2(sdk / 'LICENSE', share / 'Third-party notices/Sparkle.txt')
     architecture = platform.machine()
     chip = 'Apple Silicon' if architecture == 'arm64' else 'Intel'
     guide = (ROOT / 'scripts/share-guide.html').read_text()

@@ -17,11 +17,17 @@ Cast web videos from Chrome to Apple TV or a compatible DLNA receiver using a ma
 
 ## Install
 
-1. Extract the release ZIP, move **Airplay Flixer.app** to **Applications** and open it. Allow local network access if prompted.
+1. Extract the **Mac-arm64.zip** release archive, move **Airplay Flixer.app** to **Applications** and open it. Allow local network access if prompted.
 2. In `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select the **Chrome Extension** folder from the ZIP.
 3. In **Playback**, choose a device. Pair your Apple TV if prompted, then play a video in Chrome and click the cast icon over the video. If a cast is already active, the icon opens the controls.
 
 The prebuilt app targets **Apple Silicon with macOS 26 or later**. The Mac and TV must be on the same network. Install FFmpeg with `brew install ffmpeg` for HLS downloads, subtitle synchronization and DLNA burn-in. macOS may ask for approval on first launch. [Apple installation guidance](https://support.apple.com/en-us/102445)
+
+## Updates
+
+Install v0.22.0 manually once if upgrading from an earlier release. The Mac app then checks GitHub daily while running. By default Sparkle downloads signed updates and prepares them for installation when you quit. Use **Updates** in the menu bar to check now or change these settings. A requested restart waits for casting, pairing, video downloads and subtitle analysis to finish. The app is locally signed and has no Apple notarization.
+
+For Chrome, replace the contents of your unpacked extension folder with the new Chrome ZIP and click **Reload** in `chrome://extensions`. If you loaded the extension directly from the app bundle, just reload it after the Mac update.
 
 ## Build from source
 
@@ -34,6 +40,25 @@ python3.12 -m venv .venv
 ```
 
 The app, unpacked extension and ZIPs are generated in `dist/`. Run `npm test` and `.venv/bin/python -m unittest discover -s tests` to check the source.
+
+The first build downloads Sparkle and verifies the pinned SHA-256. For offline builds set `SPARKLE_ARCHIVE` to the matching tar.xz file. The default feed targets official Apple Silicon builds. Forks should replace the feed URL, identifier and public key before distributing.
+
+### Publishing stable updates
+
+Build from a clean checkout of the merged commit on Apple Silicon. Increase the version in `extension/manifest.json` for every release. Keep a secure backup of the Sparkle signing key for `com.airplay-flixer.app` in the release Mac's Keychain. Losing it can force a manual reinstall. Never upload the private key.
+
+```sh
+.venv/bin/python scripts/build.py
+.venv/bin/python tests/smoke_bundle.py
+.venv/bin/python scripts/sign_release.py
+.venv/bin/python tests/smoke_updates.py
+version=$(node -p "require('./extension/manifest.json').version")
+gh release create "v$version" --target "$(git rev-parse HEAD)" --draft --generate-notes \
+  "dist/Airplay-Flixer-$version-Mac-arm64.zip" dist/Airplay-Flixer-Chrome.zip \
+  "dist/Airplay-Flixer-$version-update.zip" dist/appcast.xml
+```
+
+Check all four assets before publishing the draft as the latest stable release. The signed feed at `releases/latest/download/appcast.xml` references the exact versioned update ZIP. Never edit it after signing or publish a latest release missing either file.
 
 ## Local playback test with VLC on macOS
 
