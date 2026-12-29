@@ -73,6 +73,11 @@ with tempfile.TemporaryDirectory(prefix='flixer-smoke-') as directory:
         response = json.loads(host.stdout[4:4+length])
         assert response['ok'] and response['result']['message'] == 'Ready to cast'
         assert len(host.stdout) == length + 4, 'Diagnostics polluted Native Messaging stdout'
+        check = json.dumps({'action': 'update_status'}).encode()
+        check_wire = struct.pack('<I', len(check)) + check
+        update = subprocess.run([str(engine), f'chrome-extension://{extension_id}/'], input=check_wire,
+                                capture_output=True, env=environment, timeout=15, check=True)
+        assert json.loads(update.stdout[4:])['result']['casting'] is False
         denied = subprocess.run([str(engine), 'chrome-extension://not-authorized/'], input=wire, capture_output=True, env=environment, timeout=15, check=True)
         assert not json.loads(denied.stdout[4:])['ok']
         print('Frozen engine: OK · loopback RPC: OK · Chrome Native Messaging: OK · origin restriction: OK')

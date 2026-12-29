@@ -101,7 +101,7 @@ def main():
     shutil.copy2(ROOT / 'README.md', resources / 'README.md')
     (resources / 'extension-id.txt').write_text(identifier + '\n')
     executable = contents / 'MacOS/AirplayFlixer'
-    run('/usr/bin/swiftc', '-O', '-target', f'{platform.machine()}-apple-macos13.0', '-module-cache-path', ROOT / 'build/swift-cache', ROOT / 'native/MenuBar.swift', ROOT / 'native/PlaybackPanel.swift', '-o', executable,
+    run('/usr/bin/swiftc', '-O', '-target', f'{platform.machine()}-apple-macos13.0', '-module-cache-path', ROOT / 'build/swift-cache', ROOT / 'native/MenuBar.swift', ROOT / 'native/ManagedExtension.swift', ROOT / 'native/PlaybackPanel.swift', '-o', executable,
         '-framework', 'AppKit', '-F', frameworks, '-framework', 'Sparkle',
         '-Xlinker', '-rpath', '-Xlinker', '@executable_path/../Frameworks')
     minimum = minimum_macos(executable, resources / 'engine/_internal/Python')

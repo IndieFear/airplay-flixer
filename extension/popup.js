@@ -1,3 +1,4 @@
+import {managedCopy} from "./updates.js";
 import {fetchArtwork} from "./artwork.js";
 import {formatTime, progress} from "./player.js";
 import {groupSubtitles, preferredSubtitle, subtitleLanguage, subtitleLanguageOptions} from "./subtitles.js";
@@ -575,6 +576,10 @@ defaultSubtitleSelect.addEventListener("change", async () => {
 
 const extensionVersion = chrome.runtime.getManifest().version;
 $("extension-version").textContent = extensionVersion;
+const managed = await managedCopy().catch(() => false);
+$("update-status").textContent = managed
+  ? "Updates with the Mac app when playback is idle."
+  : "For automatic updates, use Install Chrome extension… in the Mac menu.";
 $("check-updates").addEventListener("click", async () => {
   $("check-updates").disabled = true;
   $("update-release").hidden = true;
@@ -588,8 +593,8 @@ $("check-updates").addEventListener("click", async () => {
     if (!/^v?\d+\.\d+\.\d+$/.test(tag)) throw new Error();
     const latest = tag.replace(/^v/, "");
     const available = latest.localeCompare(extensionVersion, "en", {numeric: true}) > 0;
-    $("update-status").textContent = available ? `Version ${latest} is available.` : `Extension is up to date · ${extensionVersion}`;
-    $("update-release").hidden = !available;
+    $("update-status").textContent = available ? (managed ? `Update the Mac app to ${latest} from its Updates menu.` : `Version ${latest} is available.`) : `Extension is up to date · ${extensionVersion}`;
+    $("update-release").hidden = managed || !available;
   } catch {
     $("update-status").textContent = "Could not check GitHub. Try again later.";
   } finally {

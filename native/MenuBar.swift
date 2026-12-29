@@ -34,6 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUUpd
             try registerExtension()
             try startEngine()
         } catch { alert(error.localizedDescription) }
+        do { try installExtension() }
+        catch { alert("Could not sync the Chrome extension. " + error.localizedDescription) }
         updates.startUpdater()
         rebuildMenu()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
@@ -291,12 +293,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUUpd
         refresh()
     }
     @objc private func stop() { perform(["action": "stop"]) }
+    private var extensionFolder: URL { folder.appendingPathComponent("Chrome Extension") }
+
+    private func installExtension() throws {
+        try ManagedExtension.install(from: Bundle.main.resourceURL!.appendingPathComponent("extension"),
+                                     into: extensionFolder, version: appVersion)
+    }
+
     @objc private func showExtension() {
-        let extensionFolder = Bundle.main.resourceURL!.appendingPathComponent("extension")
+        do { try installExtension() }
+        catch { alert(error.localizedDescription); return }
         NSWorkspace.shared.activateFileViewerSelecting([extensionFolder])
         let dialog = NSAlert()
         dialog.messageText = "Install Chrome extension"
-        dialog.informativeText = "In Chrome, open chrome://extensions, enable Developer mode, and click Load unpacked. Select the extension folder revealed in Finder, then pin Airplay Flixer in Chrome."
+        dialog.informativeText = "In Chrome, open chrome://extensions, enable Developer mode, and click Load unpacked. Select the Chrome Extension folder revealed in Finder. Use this folder once, even if you installed an earlier version. Do not remove the old extension first. Future updates will follow the Mac app.\n\n\(extensionFolder.path)"
         dialog.addButton(withTitle: "Open Chrome")
         dialog.addButton(withTitle: "Close")
         NSApp.activate(ignoringOtherApps: true)

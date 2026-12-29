@@ -10,6 +10,8 @@ import {preferredSubtitle, subtitleSet} from "./subtitles.js";
 
 import {hasCastableVideo, iconPaths} from "./action-state.js";
 
+import {watchUpdates} from "./updates.js";
+
 const HOST = "com.airplay_flixer.companion";
 const tabs = new Map();
 const ready = chrome.storage.session.get(null).then(saved => {
@@ -107,6 +109,8 @@ function native(message) {
     resolve(result.result);
   }));
 }
+
+if (chrome.alarms) watchUpdates(() => native({action:"update_status"}));
 
 const analyses = new WeakMap();
 async function enrich(candidates, state, playback = []) {

@@ -82,7 +82,11 @@ def main(browser_origin: str):
             message = read_message(sys.stdin.buffer)
             if message is None:
                 return
-            response = request_with_launch(message)
+            # A background update check must never reopen a closed Mac app.
+            if message.get("action") == "update_status":
+                response = request({"action": "status"})
+            else:
+                response = request_with_launch(message)
         except Exception as error:
             response = {"ok": False, "error": str(error)}
         write_message(sys.stdout.buffer, response)
